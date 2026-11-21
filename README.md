@@ -72,6 +72,7 @@ Configuration comes from environment variables and can be overridden by CLI flag
 - `RESTIC_EXPORTER_LISTEN_ADDRESS` (default: `[::]`)
 - `RESTIC_EXPORTER_LISTEN_PORT` (default: `9183`)
 - `RESTIC_EXPORTER_INCLUDE_PATHS` (default: `false`)
+- `RESTIC_EXPORTER_NO_CACHE` (default: `false`; skip restic's local cache and read repository metadata from the backend on every refresh)
 
 The following standard restic environment variables are also honored: `RESTIC_KEY_HINT`, `RESTIC_CACHE_DIR`, `RESTIC_CACERT`, `RESTIC_TLS_CLIENT_CERT`, `RESTIC_HTTP_USER_AGENT`, and all backend-specific credentials (`AWS_*`, `B2_*`, `AZURE_*`, `GOOGLE_*`, `RESTIC_REST_*`, ...).
 ### CLI flags
@@ -81,6 +82,7 @@ The following standard restic environment variables are also honored: `RESTIC_KE
 - `-listen-address`
 - `-listen-port`
 - `-include-paths`
+- `-no-cache`
 - `-output` (write metrics to file/stdout/URL and exit)
 
 ## Differences from ngosang/restic-exporter

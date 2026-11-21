@@ -40,6 +40,13 @@ jobs:
             --set restic.existingSecret=restic \
             --set restic.ageIdentity.enabled=true
 
+      - name: Template chart without cache
+        run: |
+          helm template test ./charts/restic-exporter \
+            --set restic.repository=/repo \
+            --set restic.existingSecret=restic \
+            --set cache.enabled=false
+
       - name: Template chart with ServiceMonitor
         run: |
           helm template test ./charts/restic-exporter \

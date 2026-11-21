@@ -44,6 +44,7 @@ type config struct {
 	ListenAddress   string
 	ListenPort      int
 	IncludePaths    bool
+	NoCache         bool
 	Output          string
 }
 
@@ -85,6 +86,7 @@ func loadConfig() config {
 		ListenAddress:   listenAddress,
 		ListenPort:      listenPort,
 		IncludePaths:    parseBoolEnv("RESTIC_EXPORTER_INCLUDE_PATHS", false),
+		NoCache:         parseBoolEnv("RESTIC_EXPORTER_NO_CACHE", false),
 		Output:          os.Getenv("RESTIC_EXPORTER_OUTPUT"),
 	}
 }
@@ -167,7 +169,7 @@ func checkCacheDir(dir string) error {
 	return os.Remove(probe.Name())
 }
 
-func openRepository(ctx context.Context) (*repository.Repository, error) {
+func openRepository(ctx context.Context, noCache bool) (*repository.Repository, error) {
 	password, err := resolveResticPassword()
 	if err != nil {
 		return nil, err
@@ -181,13 +183,16 @@ func openRepository(ctx context.Context) (*repository.Repository, error) {
 		KeyHint:        os.Getenv("RESTIC_KEY_HINT"),
 		CacheDir:       os.Getenv("RESTIC_CACHE_DIR"),
 		NoLock:         true,
+		NoCache:        noCache,
 		Password:       password,
 		Term:           &noTerminal{},
 		Backends:       all.Backends(),
 	}
-	if err := checkCacheDir(gopts.CacheDir); err != nil {
-		slog.Warn("Unable to open cache, running without a local cache", "error", err)
-		gopts.NoCache = true
+	if !noCache {
+		if err := checkCacheDir(gopts.CacheDir); err != nil {
+			slog.Warn("Unable to open cache, running without a local cache", "error", err)
+			gopts.NoCache = true
+		}
 	}
 	if v := os.Getenv("RESTIC_CACERT"); v != "" {
 		gopts.RootCertFilenames = strings.Split(v, ",")
@@ -490,7 +495,7 @@ func init() {
 func updateResticMetrics(ctx context.Context, cfg config) error {
 	start := time.Now()
 
-	repo, err := openRepository(ctx)
+	repo, err := openRepository(ctx, cfg.NoCache)
 	if err != nil {
 		slog.Warn("Failed to open repository", "error", err)
 		return err
@@ -755,6 +760,7 @@ func run(args []string) int {
 	listenAddress := flagSet.String("listen-address", cfg.ListenAddress, "Address to listen on")
 	listenPort := flagSet.Int("listen-port", cfg.ListenPort, "Port to listen on")
 	includePaths := flagSet.Bool("include-paths", cfg.IncludePaths, "Include snapshot paths in labels")
+	noCache := flagSet.Bool("no-cache", cfg.NoCache, "Do not use a local restic cache")
 	output := flagSet.String("output", cfg.Output, "Write metrics to file and exit (use - for stdout), or POST to an HTTP(S) URL (e.g. Prometheus push/import endpoint)")
 	if err := flagSet.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -771,6 +777,7 @@ func run(args []string) int {
 	cfg.ListenAddress = *listenAddress
 	cfg.ListenPort = *listenPort
 	cfg.IncludePaths = *includePaths
+	cfg.NoCache = *noCache
 	cfg.Output = *output
 
 	var level slog.Level

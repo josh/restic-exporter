@@ -56,8 +56,13 @@ spec:
             - name: RESTIC_REPOSITORY
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.cache.enabled }}
             - name: RESTIC_CACHE_DIR
               value: {{ .Values.cache.path | quote }}
+            {{- else }}
+            - name: RESTIC_EXPORTER_NO_CACHE
+              value: "true"
+            {{- end }}
             - name: RESTIC_EXPORTER_REFRESH_INTERVAL
               value: {{ .Values.exporter.refreshInterval | quote }}
             - name: RESTIC_EXPORTER_INCLUDE_PATHS
@@ -103,8 +108,10 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            {{- if .Values.cache.enabled }}
             - name: cache
               mountPath: {{ .Values.cache.path | quote }}
+            {{- end }}
             {{- if .Values.restic.ageIdentity.enabled }}
             - name: age-identity
               mountPath: {{ .Values.restic.ageIdentity.mountPath | quote }}
@@ -112,6 +119,7 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if .Values.cache.enabled }}
         - name: cache
           {{- with .Values.cache.volumeSource }}
           {{- toYaml . | nindent 10 }}
@@ -121,6 +129,7 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- end }}
         {{- if .Values.restic.ageIdentity.enabled }}
         - name: age-identity
           secret:

@@ -192,7 +192,7 @@ func TestRepositoryEnvMutualExclusion(t *testing.T) {
 	}
 	t.Setenv("RESTIC_REPOSITORY_FILE", repoFile)
 
-	repo, err := openRepository(context.Background())
+	repo, err := openRepository(context.Background(), false)
 	if repo != nil {
 		defer func() { _ = repo.Close() }()
 	}
@@ -232,7 +232,7 @@ func TestEmptyResolvedPasswordFails(t *testing.T) {
 	t.Setenv("RESTIC_PASSWORD", "")
 	t.Setenv("RESTIC_PASSWORD_FILE", passwordFile)
 
-	repo, err := openRepository(context.Background())
+	repo, err := openRepository(context.Background(), false)
 	if repo != nil {
 		defer func() { _ = repo.Close() }()
 	}
@@ -310,7 +310,7 @@ func TestSnapshotWithoutSummary(t *testing.T) {
 	applyEnv(t, initLocalResticRepo(t))
 	ctx := context.Background()
 
-	repo, err := openRepository(ctx)
+	repo, err := openRepository(ctx, false)
 	if err != nil {
 		t.Fatalf("openRepository() failed: %v", err)
 	}
@@ -486,7 +486,7 @@ func TestOpenRepositorySurfacesResticWarnings(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	defer slog.SetDefault(prev)
 
-	repo, err := openRepository(context.Background())
+	repo, err := openRepository(context.Background(), false)
 	if err != nil {
 		t.Fatalf("openRepository() failed: %v", err)
 	}
@@ -523,7 +523,7 @@ func TestLockMetricsWithHeldLock(t *testing.T) {
 	applyEnv(t, env)
 	ctx := context.Background()
 
-	repo, err := openRepository(ctx)
+	repo, err := openRepository(ctx, false)
 	if err != nil {
 		t.Fatalf("openRepository() failed: %v", err)
 	}
@@ -654,5 +654,26 @@ func TestNewSnapshotRecomputesGlobalStats(t *testing.T) {
 	}
 	if sizeAfter, _ := metricValue(t, "restic_size_total", nil); sizeAfter <= sizeBefore {
 		t.Fatalf("expected restic_size_total to grow past %v, got %v", sizeBefore, sizeAfter)
+	}
+}
+
+func TestNoCacheLeavesCacheDirEmpty(t *testing.T) {
+	applyEnv(t, initLocalResticRepo(t))
+	cacheDir := t.TempDir()
+	t.Setenv("RESTIC_CACHE_DIR", cacheDir)
+
+	outputFile := filepath.Join(t.TempDir(), "metrics.prom")
+	if code := run([]string{"--no-cache", "--output", outputFile}); code != 0 {
+		t.Fatalf("run() returned non-zero exit code: %d", code)
+	}
+	if got, _ := metricValue(t, "restic_snapshots_total", nil); got != 2 {
+		t.Fatalf("restic_snapshots_total = %v, want 2", got)
+	}
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("read cache dir failed: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected an empty cache dir with --no-cache, found %d entries", len(entries))
 	}
 }
