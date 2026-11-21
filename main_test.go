@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	iofs "io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -560,5 +561,105 @@ func TestLockMetricsWithHeldLock(t *testing.T) {
 	}
 	if got, _ := metricValue(t, "restic_stale_locks_total", nil); got < 1 {
 		t.Fatalf("restic_stale_locks_total = %v, want at least 1 with a negative timeout", got)
+	}
+}
+
+func addSnapshot(t *testing.T, content string) {
+	t.Helper()
+	ctx := context.Background()
+	repo, err := global.OpenRepository(ctx, global.Options{
+		Repo:     os.Getenv("RESTIC_REPOSITORY"),
+		CacheDir: os.Getenv("RESTIC_CACHE_DIR"),
+		Password: os.Getenv("RESTIC_PASSWORD"),
+		Term:     &ui.MockTerminal{},
+		Backends: all.Backends(),
+	}, &progress.NoopPrinter{})
+	if err != nil {
+		t.Fatalf("open repository failed: %v", err)
+	}
+	defer func() { _ = repo.Close() }()
+
+	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, "file.txt"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write file failed: %v", err)
+	}
+	now := time.Now()
+	arch := archiver.New(repo, fs.Local{}, archiver.Options{})
+	if _, _, _, err := arch.Snapshot(ctx, []string{dataDir}, archiver.SnapshotOptions{
+		Time:        now,
+		BackupStart: now,
+		Hostname:    "testhost",
+	}); err != nil {
+		t.Fatalf("snapshot failed: %v", err)
+	}
+}
+
+// Index and pack listings keep their IDs, but any attempt to read one fails.
+func truncateIndexAndPacks(t *testing.T) {
+	t.Helper()
+	for _, root := range []string{os.Getenv("RESTIC_REPOSITORY"), os.Getenv("RESTIC_CACHE_DIR")} {
+		err := filepath.WalkDir(root, func(path string, d iofs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel := filepath.ToSlash(strings.TrimPrefix(path, root))
+			if !strings.Contains(rel, "/index/") && !strings.Contains(rel, "/data/") {
+				return nil
+			}
+			// the local backend stores repository files read-only
+			if err := os.Chmod(path, 0o600); err != nil {
+				return err
+			}
+			return os.Truncate(path, 0)
+		})
+		if err != nil {
+			t.Fatalf("truncate under %s failed: %v", root, err)
+		}
+	}
+}
+
+func TestUnchangedRepositoryReusesGlobalStats(t *testing.T) {
+	applyEnv(t, initLocalResticRepo(t))
+	ctx := context.Background()
+	cfg := loadConfig()
+
+	if err := updateResticMetrics(ctx, cfg); err != nil {
+		t.Fatalf("first refresh failed: %v", err)
+	}
+	want, _ := metricValue(t, "restic_size_total", nil)
+	if want <= 0 {
+		t.Fatalf("expected positive restic_size_total, got %v", want)
+	}
+
+	truncateIndexAndPacks(t)
+
+	if err := updateResticMetrics(ctx, cfg); err != nil {
+		t.Fatalf("refresh of an unchanged repository read index or pack files: %v", err)
+	}
+	if got, _ := metricValue(t, "restic_size_total", nil); got != want {
+		t.Fatalf("restic_size_total changed from %v to %v", want, got)
+	}
+}
+
+func TestNewSnapshotRecomputesGlobalStats(t *testing.T) {
+	applyEnv(t, initLocalResticRepo(t))
+	ctx := context.Background()
+	cfg := loadConfig()
+
+	if err := updateResticMetrics(ctx, cfg); err != nil {
+		t.Fatalf("first refresh failed: %v", err)
+	}
+	sizeBefore, _ := metricValue(t, "restic_size_total", nil)
+
+	addSnapshot(t, strings.Repeat("third snapshot\n", 1000))
+
+	if err := updateResticMetrics(ctx, cfg); err != nil {
+		t.Fatalf("second refresh failed: %v", err)
+	}
+	if got, _ := metricValue(t, "restic_snapshots_total", nil); got != 3 {
+		t.Fatalf("expected 3 snapshots, got %v", got)
+	}
+	if sizeAfter, _ := metricValue(t, "restic_size_total", nil); sizeAfter <= sizeBefore {
+		t.Fatalf("expected restic_size_total to grow past %v, got %v", sizeBefore, sizeAfter)
 	}
 }

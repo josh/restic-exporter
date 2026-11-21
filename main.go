@@ -223,21 +223,73 @@ type globalStats struct {
 	snapshotsCount   float64
 }
 
+// Snapshot and index files are content-addressed and the global stats are
+// derived from nothing else, so equal ID sets mean equal stats.
+func repoStateKey(ctx context.Context, repo *repository.Repository, snaps []*data.Snapshot) ([sha256.Size]byte, error) {
+	ids := []string{"repo/" + repo.Config().ID}
+	for _, sn := range snaps {
+		ids = append(ids, "snapshot/"+sn.ID().String())
+	}
+	err := repo.List(ctx, restic.IndexFile, func(id restic.ID, _ int64) error {
+		ids = append(ids, "index/"+id.String())
+		return nil
+	})
+	if err != nil {
+		return [sha256.Size]byte{}, fmt.Errorf("error listing index files: %w", err)
+	}
+	sort.Strings(ids)
+	return sha256.Sum256([]byte(strings.Join(ids, "\n"))), nil
+}
+
+var lastGlobalStats struct {
+	valid bool
+	key   [sha256.Size]byte
+	stats globalStats
+}
+
+// Walking every snapshot reads the whole index and every tree pack, so only
+// do it when the repository changed since the last refresh.
+func getGlobalStats(ctx context.Context, repo *repository.Repository, snaps []*data.Snapshot) (globalStats, error) {
+	key, err := repoStateKey(ctx, repo, snaps)
+	if err != nil {
+		return globalStats{}, err
+	}
+	if lastGlobalStats.valid && lastGlobalStats.key == key {
+		slog.Info("Repository unchanged, reusing global stats")
+		return lastGlobalStats.stats, nil
+	}
+	lastGlobalStats.valid = false
+
+	gs, complete, err := computeGlobalStats(ctx, repo, snaps)
+	if err != nil {
+		return globalStats{}, err
+	}
+	if complete {
+		lastGlobalStats.valid = true
+		lastGlobalStats.key = key
+		lastGlobalStats.stats = gs
+	}
+	return gs, nil
+}
+
 // Port of `restic stats --mode raw-data` over all snapshots, from
 // cmd/restic/cmd_stats.go which is not importable from restic-api.
-func getGlobalStats(ctx context.Context, repo *repository.Repository, snaps []*data.Snapshot) (globalStats, error) {
+// complete is false when a snapshot had to be skipped.
+func computeGlobalStats(ctx context.Context, repo *repository.Repository, snaps []*data.Snapshot) (gs globalStats, complete bool, err error) {
 	if err := repo.LoadIndex(ctx, nil); err != nil {
-		return globalStats{}, fmt.Errorf("error loading index: %w", err)
+		return globalStats{}, false, fmt.Errorf("error loading index: %w", err)
 	}
 
+	complete = true
 	blobs := repo.NewAssociatedBlobSet()
 	for _, sn := range snaps {
 		if sn.Tree == nil {
-			return globalStats{}, fmt.Errorf("snapshot %s has nil tree", sn.ID().Str())
+			return globalStats{}, false, fmt.Errorf("snapshot %s has nil tree", sn.ID().Str())
 		}
 		if err := data.FindUsedBlobs(ctx, repo, restic.IDs{*sn.Tree}, blobs, nil); err != nil {
 			// snapshot may have been pruned since the listing
 			slog.Warn("Failed to walk snapshot, skipping", "id", sn.ID().Str(), "error", err)
+			complete = false
 			continue
 		}
 	}
@@ -258,10 +310,10 @@ func getGlobalStats(ctx context.Context, repo *repository.Repository, snaps []*d
 		}
 		blobCount++
 	}); err != nil {
-		return globalStats{}, fmt.Errorf("error listing blobs: %w", err)
+		return globalStats{}, false, fmt.Errorf("error listing blobs: %w", err)
 	}
 
-	gs := globalStats{
+	gs = globalStats{
 		totalSize:        float64(totalSize),
 		uncompressedSize: -1,
 		compressionRatio: -1,
@@ -277,7 +329,7 @@ func getGlobalStats(ctx context.Context, repo *repository.Repository, snaps []*d
 	if blobCount > 0 {
 		gs.blobCount = float64(blobCount)
 	}
-	return gs, nil
+	return gs, complete, nil
 }
 
 func getLocks(ctx context.Context, repo *repository.Repository) (total, stale int, err error) {
