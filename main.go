@@ -27,13 +27,11 @@ import (
 	"github.com/josh/restic-api/api/backend"
 	"github.com/josh/restic-api/api/backend/all"
 	"github.com/josh/restic-api/api/backend/cache"
-	"github.com/josh/restic-api/api/crypto"
 	"github.com/josh/restic-api/api/data"
 	"github.com/josh/restic-api/api/global"
 	"github.com/josh/restic-api/api/repository"
 	"github.com/josh/restic-api/api/restic"
 	"github.com/josh/restic-api/api/ui"
-	"github.com/josh/restic-api/api/ui/progress"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/prometheus/common/expfmt"
@@ -145,7 +143,7 @@ func (*noTerminal) ReadPassword(context.Context, string) (string, error) {
 	return "", errors.New("password prompt is not available")
 }
 
-type slogPrinter struct{ progress.NoopPrinter }
+type slogPrinter struct{ restic.Printer }
 
 func (slogPrinter) E(msg string, args ...interface{}) { slog.Warn(fmt.Sprintf(msg, args...)) }
 
@@ -196,7 +194,7 @@ func openRepository(ctx context.Context) (*repository.Repository, error) {
 	}
 	gopts.TLSClientCertKeyFilename = os.Getenv("RESTIC_TLS_CLIENT_CERT")
 	gopts.HTTPUserAgent = os.Getenv("RESTIC_HTTP_USER_AGENT")
-	return global.OpenRepository(ctx, gopts, &slogPrinter{})
+	return global.OpenRepository(ctx, gopts, slogPrinter{restic.NewNoopPrinter()})
 }
 
 func getSnapshots(ctx context.Context, repo *repository.Repository) ([]*data.Snapshot, error) {
@@ -276,7 +274,7 @@ func getGlobalStats(ctx context.Context, repo *repository.Repository, snaps []*d
 // cmd/restic/cmd_stats.go which is not importable from restic-api.
 // complete is false when a snapshot had to be skipped.
 func computeGlobalStats(ctx context.Context, repo *repository.Repository, snaps []*data.Snapshot) (gs globalStats, complete bool, err error) {
-	if err := repo.LoadIndex(ctx, nil); err != nil {
+	if err := repo.LoadIndex(ctx, restic.NoopTerminalCounterFactory); err != nil {
 		return globalStats{}, false, fmt.Errorf("error loading index: %w", err)
 	}
 
@@ -286,7 +284,7 @@ func computeGlobalStats(ctx context.Context, repo *repository.Repository, snaps 
 		if sn.Tree == nil {
 			return globalStats{}, false, fmt.Errorf("snapshot %s has nil tree", sn.ID().Str())
 		}
-		if err := data.FindUsedBlobs(ctx, repo, restic.IDs{*sn.Tree}, blobs, nil); err != nil {
+		if err := data.FindUsedBlobs(ctx, repo, restic.IDs{*sn.Tree}, blobs, restic.NoopCounter); err != nil {
 			// snapshot may have been pruned since the listing
 			slog.Warn("Failed to walk snapshot, skipping", "id", sn.ID().Str(), "error", err)
 			complete = false
@@ -296,16 +294,16 @@ func computeGlobalStats(ctx context.Context, repo *repository.Repository, snaps 
 
 	var totalSize, totalUncompressed, compressedSize, compressedUncompressed, blobCount uint64
 	repoVersion := repo.Config().Version
-	if err := repo.ListBlobs(ctx, func(pb restic.PackedBlob) {
-		if !blobs.Has(pb.BlobHandle) {
+	if err := repo.ListBlobs(ctx, func(pb restic.PackBlob) {
+		if !blobs.Has(pb.Handle()) {
 			return
 		}
-		totalSize += uint64(pb.Length)
+		totalSize += uint64(pb.CiphertextLength())
 		if repoVersion >= 2 {
-			totalUncompressed += uint64(crypto.CiphertextLength(int(pb.DataLength())))
+			totalUncompressed += uint64(pb.UncompressedCiphertextLength())
 			if pb.IsCompressed() {
-				compressedSize += uint64(pb.Length)
-				compressedUncompressed += uint64(crypto.CiphertextLength(int(pb.DataLength())))
+				compressedSize += uint64(pb.CiphertextLength())
+				compressedUncompressed += uint64(pb.UncompressedCiphertextLength())
 			}
 		}
 		blobCount++
@@ -332,6 +330,9 @@ func computeGlobalStats(ctx context.Context, repo *repository.Repository, snaps 
 	return gs, complete, nil
 }
 
+// restic no longer exports its staleness check; this is its age rule.
+var staleLockTimeout = 30 * time.Minute
+
 func getLocks(ctx context.Context, repo *repository.Repository) (total, stale int, err error) {
 	err = repo.List(ctx, restic.LockFile, func(id restic.ID, size int64) error {
 		total++
@@ -339,12 +340,12 @@ func getLocks(ctx context.Context, repo *repository.Repository) (total, stale in
 			// interrupted-upload artifact
 			return nil
 		}
-		lock, err := restic.LoadLock(ctx, repo, id)
+		lock, err := repository.LoadLock(ctx, repo, id)
 		if err != nil {
 			slog.Debug("Failed to read lock", "lock", id.Str(), "error", err)
 			return nil
 		}
-		if lock.Stale() {
+		if time.Since(lock.Time) > staleLockTimeout {
 			stale++
 		}
 		return nil

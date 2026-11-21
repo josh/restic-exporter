@@ -8,12 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -25,7 +23,6 @@ import (
 	"github.com/josh/restic-api/api/repository"
 	"github.com/josh/restic-api/api/restic"
 	"github.com/josh/restic-api/api/ui"
-	"github.com/josh/restic-api/api/ui/progress"
 )
 
 func clearResticEnv(t *testing.T) {
@@ -98,7 +95,7 @@ func initLocalResticRepo(t *testing.T) []string {
 		Term:     &ui.MockTerminal{},
 		Backends: all.Backends(),
 	}
-	repo, err := global.CreateRepository(ctx, gopts, restic.StableRepoVersion, nil, &progress.NoopPrinter{})
+	repo, err := global.CreateRepository(ctx, gopts, restic.StableRepoVersion, nil, restic.NewNoopPrinter())
 	if err != nil {
 		t.Fatalf("create repository failed: %v", err)
 	}
@@ -108,7 +105,7 @@ func initLocalResticRepo(t *testing.T) []string {
 		if err := os.WriteFile(filepath.Join(dataDir, "file.txt"), []byte(content), 0o600); err != nil {
 			t.Fatalf("write file failed: %v", err)
 		}
-		arch := archiver.New(repo, fs.Local{}, archiver.Options{})
+		arch := archiver.New(repo, fs.NewLocal(), archiver.Options{})
 		now := time.Now()
 		_, _, _, err := arch.Snapshot(ctx, []string{dataDir}, archiver.SnapshotOptions{
 			Time:           now,
@@ -526,21 +523,17 @@ func TestLockMetricsWithHeldLock(t *testing.T) {
 	applyEnv(t, env)
 	ctx := context.Background()
 
-	// Stale() SIGHUPs the lock's PID, which is this process
-	signal.Ignore(syscall.SIGHUP)
-	t.Cleanup(func() { signal.Reset(syscall.SIGHUP) })
-
 	repo, err := openRepository(ctx)
 	if err != nil {
 		t.Fatalf("openRepository() failed: %v", err)
 	}
 	defer func() { _ = repo.Close() }()
 
-	unlocker, _, err := repository.Lock(ctx, repo, false, 0, func(string) {}, func(string, ...interface{}) {})
+	unlock, _, err := repository.LockRepo(ctx, repo, false, 0, func(string) {}, func(string, ...interface{}) {})
 	if err != nil {
 		t.Fatalf("failed to lock repository: %v", err)
 	}
-	defer unlocker.Unlock()
+	defer unlock()
 
 	if err := updateResticMetrics(ctx, config{}); err != nil {
 		t.Fatalf("updateResticMetrics() failed: %v", err)
@@ -552,9 +545,9 @@ func TestLockMetricsWithHeldLock(t *testing.T) {
 		t.Fatalf("restic_stale_locks_total = %v, want 0 for a freshly held lock", got)
 	}
 
-	original := restic.StaleLockTimeout
-	restic.StaleLockTimeout = -time.Second
-	defer func() { restic.StaleLockTimeout = original }()
+	original := staleLockTimeout
+	staleLockTimeout = -time.Second
+	defer func() { staleLockTimeout = original }()
 
 	if err := updateResticMetrics(ctx, config{}); err != nil {
 		t.Fatalf("updateResticMetrics() failed: %v", err)
@@ -573,7 +566,7 @@ func addSnapshot(t *testing.T, content string) {
 		Password: os.Getenv("RESTIC_PASSWORD"),
 		Term:     &ui.MockTerminal{},
 		Backends: all.Backends(),
-	}, &progress.NoopPrinter{})
+	}, restic.NewNoopPrinter())
 	if err != nil {
 		t.Fatalf("open repository failed: %v", err)
 	}
@@ -584,7 +577,7 @@ func addSnapshot(t *testing.T, content string) {
 		t.Fatalf("write file failed: %v", err)
 	}
 	now := time.Now()
-	arch := archiver.New(repo, fs.Local{}, archiver.Options{})
+	arch := archiver.New(repo, fs.NewLocal(), archiver.Options{})
 	if _, _, _, err := arch.Snapshot(ctx, []string{dataDir}, archiver.SnapshotOptions{
 		Time:        now,
 		BackupStart: now,
