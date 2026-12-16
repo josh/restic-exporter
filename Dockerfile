@@ -2,7 +2,7 @@ ARG RESTIC_AGE_KEY_VERSION=1.2.1
 ARG AGE_VERSION=1.3.2
 
 
-FROM golang:1.27.4-alpine3.23@sha256:f70850ef6ce341e8b6427f677049145d63c0b7ce002d4d7e3d464828b1b96dcd AS builder
+FROM golang:1-alpine AS builder
 
 WORKDIR /src
 
@@ -13,7 +13,7 @@ COPY *.go ./
 RUN CGO_ENABLED=0 go build -trimpath -mod=readonly -ldflags="-s -w" -o restic-exporter .
 
 
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS tools
+FROM alpine:3 AS tools
 
 ARG RESTIC_AGE_KEY_VERSION
 ARG AGE_VERSION

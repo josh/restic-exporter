@@ -1,5 +1,6 @@
 image:
-  repository: ghcr.io/josh/restic-exporter
+  # No image is published. Build one from the Dockerfile and push it to your own registry.
+  repository: restic-exporter
   tag: ""
   digest: ""
   pullPolicy: IfNotPresent
