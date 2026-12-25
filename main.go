@@ -37,7 +37,7 @@ import (
 	"github.com/prometheus/common/expfmt"
 )
 
-var version = "2.1.1"
+var version = "2.1.2"
 
 type config struct {
 	RefreshInterval int
