@@ -147,7 +147,7 @@ func (*noTerminal) ReadPassword(context.Context, string) (string, error) {
 
 type slogPrinter struct{ restic.Printer }
 
-func (slogPrinter) E(msg string, args ...interface{}) { slog.Warn(fmt.Sprintf(msg, args...)) }
+func (slogPrinter) E(msg string, args ...any) { slog.Warn(fmt.Sprintf(msg, args...)) }
 
 // OpenRepository hard-fails on cache errors; probe first so we can fall back to NoCache.
 func checkCacheDir(dir string) error {

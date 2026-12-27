@@ -529,7 +529,7 @@ func TestLockMetricsWithHeldLock(t *testing.T) {
 	}
 	defer func() { _ = repo.Close() }()
 
-	unlock, _, err := repository.LockRepo(ctx, repo, false, 0, func(string) {}, func(string, ...interface{}) {})
+	unlock, _, err := repository.LockRepo(ctx, repo, false, 0, func(string) {}, func(string, ...any) {})
 	if err != nil {
 		t.Fatalf("failed to lock repository: %v", err)
 	}
